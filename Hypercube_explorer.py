@@ -63,7 +63,17 @@ class _NormCancelled(Exception):
 
 # ---- App constants ----
 APP_NAME = "LIBS hypercube explorer"
-BUILD_VERSION = "2026-07-24 19:18"
+# Version number: MAJOR.MINOR.PATCH — bump PATCH for bug fixes, MINOR for new
+# features, MAJOR for breaking changes (e.g. file/project format). Every change
+# to this file should bump APP_VERSION, update BUILD_VERSION and add a line to
+# the changelog below.
+APP_VERSION = "1.0.1"
+BUILD_VERSION = "2026-12-08"
+# ---- Changelog ----
+# 1.0.1 (2026-12-08)  Pixel size (mm/px) is now set from the cube's step_size_mm
+#                     metadata on file open; axes and scale bars were previously
+#                     stuck at the default 0.1 mm/px or the previous cube's value.
+# 1.0.0 (2026-07-24)  Baseline: first numbered version (previously build-date only).
 
 # ---- Matplotlib defaults ----
 plt.rcParams.update({
@@ -947,7 +957,7 @@ class HypercubeExplorer(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Hypercube Explorer")
+        self.setWindowTitle(f"Hypercube Explorer v{APP_VERSION}")
         self._cfg = self._load_config()
         self.resize(self._cfg.get('window_width', 1350), self._cfg.get('window_height', 880))
 
@@ -1674,7 +1684,12 @@ class HypercubeExplorer(QMainWindow):
         fp.addRow(self.baseline_checkbox)
 
         self.baseline_method_combo = QComboBox()
-        self.baseline_method_combo.addItems(["Peak height", "Peak area"])
+        self.baseline_method_combo.addItems([
+            "Peak height", "Peak area", "Adaptive height", "Adaptive area"])
+        self.baseline_method_combo.setToolTip(
+            "Peak height / Peak area: fixed sideband windows (half-width + excl.).\n"
+            "Adaptive height / Adaptive area: find the peak base by walking to\n"
+            "local minima on each side, then measure on a fine interpolated grid.")
         fp.addRow("Method:", self.baseline_method_combo)
 
         self.baseline_halfwidth_spin = QDoubleSpinBox()
@@ -1682,6 +1697,9 @@ class HypercubeExplorer(QMainWindow):
         self.baseline_halfwidth_spin.setRange(0.01, 5.00)
         self.baseline_halfwidth_spin.setSingleStep(0.05)
         self.baseline_halfwidth_spin.setValue(0.10)
+        self.baseline_halfwidth_spin.setToolTip(
+            "Fixed methods: outer half-width of the sideband windows (nm).\n"
+            "Adaptive methods: max search radius ± around the target peak (nm).")
         fp.addRow("Half-width (nm):", self.baseline_halfwidth_spin)
 
         self.baseline_gap_spin = QDoubleSpinBox()
@@ -1689,6 +1707,10 @@ class HypercubeExplorer(QMainWindow):
         self.baseline_gap_spin.setRange(0.00, 1.00)
         self.baseline_gap_spin.setSingleStep(0.01)
         self.baseline_gap_spin.setValue(0.02)
+        self.baseline_gap_spin.setToolTip(
+            "Fixed Peak height / Peak area only: exclude this ± region around\n"
+            "the line center when estimating the sideband baseline.\n"
+            "Ignored by Adaptive height / Adaptive area.")
         fp.addRow("Excl. ± (nm):", self.baseline_gap_spin)
 
         self.baseline_apply_btn = QPushButton("Apply baseline")
@@ -2014,6 +2036,14 @@ class HypercubeExplorer(QMainWindow):
         fbs.setContentsMargins(6, 14, 6, 6)
         fbs.setSpacing(4)
 
+        self.bi_method_combo = QComboBox()
+        self.bi_method_combo.addItems(["Fixed sidebands", "Adaptive (minima)"])
+        self.bi_method_combo.setToolTip(
+            "Fixed sidebands: current half-width / excl. windows.\n"
+            "Adaptive (minima): walk from the peak to local minima on each side\n"
+            "and fit a linear baseline between those bases.")
+        fbs.addRow("Mode:", self.bi_method_combo)
+
         self.bi_center_spin = QDoubleSpinBox()
         self.bi_center_spin.setDecimals(3)
         self.bi_center_spin.setRange(0, 1e6)
@@ -2026,6 +2056,9 @@ class HypercubeExplorer(QMainWindow):
         self.bi_hw_spin.setRange(0.01, 5.0)
         self.bi_hw_spin.setSingleStep(0.01)
         self.bi_hw_spin.setValue(0.10)
+        self.bi_hw_spin.setToolTip(
+            "Fixed: outer half-width of sidebands (nm).\n"
+            "Adaptive: max search radius ± around center (nm).")
         fbs.addRow("Half-width (nm):", self.bi_hw_spin)
 
         self.bi_gap_spin = QDoubleSpinBox()
@@ -2033,6 +2066,7 @@ class HypercubeExplorer(QMainWindow):
         self.bi_gap_spin.setRange(0.0, 1.0)
         self.bi_gap_spin.setSingleStep(0.01)
         self.bi_gap_spin.setValue(0.02)
+        self.bi_gap_spin.setToolTip("Fixed sidebands only; ignored in Adaptive mode.")
         fbs.addRow("Excl. ± (nm):", self.bi_gap_spin)
 
         bi_lay.addWidget(grpBISettings)
@@ -2087,6 +2121,25 @@ class HypercubeExplorer(QMainWindow):
         plot_lay = QVBoxLayout(plot_widget)
         plot_lay.setContentsMargins(0, 0, 0, 0)
         plot_lay.setSpacing(2)
+
+        # Pixel-mode only: zoom helpers for the spectrum plot
+        zoom_row = QHBoxLayout()
+        zoom_row.setContentsMargins(2, 0, 2, 0)
+        zoom_row.setSpacing(4)
+        self.zoom_element_btn = QPushButton("Zoom to current element")
+        self.zoom_element_btn.setToolTip(
+            "Center the spectrum view on the active element peak\n"
+            "(±3 nm of spectral context). Visible in Pixel mode only.")
+        self.zoom_element_btn.setVisible(False)
+        zoom_row.addWidget(self.zoom_element_btn)
+        self.zoom_full_btn = QPushButton("Show full spectrum")
+        self.zoom_full_btn.setToolTip(
+            "Reset the spectrum view to the full wavelength range.\n"
+            "Visible in Pixel mode only.")
+        self.zoom_full_btn.setVisible(False)
+        zoom_row.addWidget(self.zoom_full_btn)
+        zoom_row.addStretch()
+        plot_lay.addLayout(zoom_row)
 
         self.line_plot_canvas = FigureCanvas(plt.Figure(dpi=100))
         self.line_ax = self.line_plot_canvas.figure.add_subplot(111)
@@ -2693,17 +2746,24 @@ class HypercubeExplorer(QMainWindow):
         sg.addRow("Auto high %:", self.comp_pmax_spin)
 
         self.comp_bl_method = QComboBox()
-        self.comp_bl_method.addItems(["Peak height", "Peak area"])
+        self.comp_bl_method.addItems([
+            "Peak height", "Peak area", "Adaptive height", "Adaptive area"])
+        self.comp_bl_method.setToolTip(
+            "Peak height / Peak area: fixed sidebands.\n"
+            "Adaptive height / Adaptive area: dynamic peak-base (local minima).")
         sg.addRow("Baseline method:", self.comp_bl_method)
 
         self.comp_bl_halfwidth = QDoubleSpinBox()
         self.comp_bl_halfwidth.setDecimals(3); self.comp_bl_halfwidth.setRange(0.01, 5.0)
         self.comp_bl_halfwidth.setSingleStep(0.05); self.comp_bl_halfwidth.setValue(0.10)
+        self.comp_bl_halfwidth.setToolTip(
+            "Fixed: sideband half-width (nm). Adaptive: max search ± (nm).")
         sg.addRow("Baseline ±hw (nm):", self.comp_bl_halfwidth)
 
         self.comp_bl_gap = QDoubleSpinBox()
         self.comp_bl_gap.setDecimals(3); self.comp_bl_gap.setRange(0.0, 1.0)
         self.comp_bl_gap.setSingleStep(0.01); self.comp_bl_gap.setValue(0.02)
+        self.comp_bl_gap.setToolTip("Fixed methods only; ignored by Adaptive height/area.")
         sg.addRow("Baseline excl (nm):", self.comp_bl_gap)
 
         bg_row = QHBoxLayout()
@@ -4451,6 +4511,8 @@ class HypercubeExplorer(QMainWindow):
         self.distance_spinbox.valueChanged.connect(self.update_pixel_plot)
         self.save_button.clicked.connect(self.save_line_plot_data)
         self.erase_button.clicked.connect(self.erase_line)
+        self.zoom_element_btn.clicked.connect(self._zoom_spectrum_to_element)
+        self.zoom_full_btn.clicked.connect(self._zoom_spectrum_full)
 
         # Mouse events — LIBS view (Science top)
         self.canvas.mpl_connect('button_press_event', self.on_click_libs)
@@ -4535,12 +4597,18 @@ class HypercubeExplorer(QMainWindow):
         self.mask_canvas.mpl_connect('button_release_event', self._mask_on_release)
 
         self.baseline_apply_btn.clicked.connect(self._apply_baseline_once)
+        self.baseline_method_combo.currentTextChanged.connect(self._on_baseline_method_changed)
+        self.comp_bl_method.currentTextChanged.connect(self._on_comp_baseline_method_changed)
+        self._on_baseline_method_changed()
+        self._on_comp_baseline_method_changed()
         self.record_view_btn.clicked.connect(self._on_record_view)
         self.clear_view_btn.clicked.connect(self._on_clear_view)
 
         # Baseline Inspector
         self.bi_load_btn.clicked.connect(self._bi_load_spectrum)
         self.bi_update_btn.clicked.connect(self._bi_update_plot)
+        self.bi_method_combo.currentTextChanged.connect(self._on_bi_method_changed)
+        self._on_bi_method_changed()
 
         # Composite Overlay tab
         self._connect_rgb_signals()
@@ -4887,7 +4955,7 @@ class HypercubeExplorer(QMainWindow):
         title.setAlignment(Qt.AlignCenter)
         lay.addWidget(title)
 
-        build = QLabel(f"Version &nbsp;<b>{BUILD_VERSION}</b>")
+        build = QLabel(f"Version &nbsp;<b>{APP_VERSION}</b> &nbsp;(build {BUILD_VERSION})")
         build.setStyleSheet("font-size: 10pt; color: #000000;")
         build.setAlignment(Qt.AlignCenter)
         build.setTextFormat(Qt.RichText)
@@ -4933,9 +5001,10 @@ class HypercubeExplorer(QMainWindow):
  
         self.loaded_cube_path = fileName
         base = os.path.basename(fileName)
-        self.setWindowTitle(f"Hypercube Explorer — {base}")
+        self.setWindowTitle(f"Hypercube Explorer v{APP_VERSION} — {base}")
         self.load_file_label.setText(f"Loaded: {base}")
         self._populate_metadata_tab(fileName)
+        self._apply_pixel_size_from_metadata()
 
         self._update_roi_spinbox_ranges()
 
@@ -5152,6 +5221,32 @@ class HypercubeExplorer(QMainWindow):
             QMessageBox.critical(self, "Export error", str(e))
 
     # ====== Axes (µm/mm) ======
+    def _apply_pixel_size_from_metadata(self):
+        """Set the 'Pixel size (mm/px)' spinbox from the cube's step_size_mm attribute.
+
+        Without this the spinbox kept its default (0.1 mm/px) or the value from
+        the previously loaded cube, so axes and scale bars were wrong for any
+        map acquired with a different step size.
+        """
+        if self.original_ds is None or not hasattr(self, 'mm_per_px_spin'):
+            return
+        raw = self.original_ds.attrs.get("step_size_mm", None)
+        try:
+            if isinstance(raw, np.ndarray):
+                raw = raw.ravel()[0]
+            step_mm = float(raw)
+        except (TypeError, ValueError, IndexError):
+            step_mm = float('nan')
+        if not np.isfinite(step_mm) or step_mm <= 0:
+            self.statusBar().showMessage(
+                "No valid step_size_mm in metadata; pixel size left at "
+                f"{self.mm_per_px_spin.value():g} mm/px. Set it manually if needed.", 6000)
+            return
+        self.mm_per_px_spin.blockSignals(True)
+        self.mm_per_px_spin.setValue(step_mm)
+        self.mm_per_px_spin.blockSignals(False)
+        self.statusBar().showMessage(f"Pixel size set from metadata: {step_mm:g} mm/px", 4000)
+
     def _apply_spatial_axes(self, ax, arr):
         if not self.um_axes_checkbox.isChecked():
             ax.set_xticks([]); ax.set_yticks([]); ax.set_xlabel(""); ax.set_ylabel(""); return
@@ -5198,6 +5293,19 @@ class HypercubeExplorer(QMainWindow):
         canvas.draw_idle()
 
     # ====== Update LIBS map + histogram + mirror to Science top ======
+    def _on_baseline_method_changed(self, *_):
+        """Grey out Excl. ± when an Adaptive method is selected (unused)."""
+        method = self.baseline_method_combo.currentText()
+        self.baseline_gap_spin.setEnabled(not method.startswith("Adaptive"))
+
+    def _on_comp_baseline_method_changed(self, *_):
+        method = self.comp_bl_method.currentText()
+        self.comp_bl_gap.setEnabled(not method.startswith("Adaptive"))
+
+    def _on_bi_method_changed(self, *_):
+        adaptive = self.bi_method_combo.currentText().startswith("Adaptive")
+        self.bi_gap_spin.setEnabled(not adaptive)
+
     def _apply_baseline_once(self):
         if not self.baseline_checkbox.isChecked():
             QMessageBox.information(self, "Baseline",
@@ -5277,14 +5385,21 @@ class HypercubeExplorer(QMainWindow):
         halfwidth_nm = float(self.baseline_halfwidth_spin.value())
         gap_nm = float(self.baseline_gap_spin.value())
         bl_method = self.baseline_method_combo.currentText()
-        use_area = apply_baseline and bl_method == "Peak area"
+        use_fixed_area = apply_baseline and bl_method == "Peak area"
+        use_adaptive = apply_baseline and bl_method.startswith("Adaptive")
+        use_adaptive_area = apply_baseline and bl_method == "Adaptive area"
+        # "use_area" covers both fixed and adaptive area maps (low-signal warning skip)
+        use_area = use_fixed_area or use_adaptive_area
         
         if element == 'None':
             index = self.slider.value()
             self.index_label.setText(f'Index: {index}')
             selected_band = self.ds.isel(bands=index)
             current_wavelength = float(bands[index])
-            if use_area:
+            if use_adaptive:
+                img = self._adaptive_peak_map(current_wavelength, halfwidth_nm,
+                                              want_area=use_adaptive_area)
+            elif use_fixed_area:
                 img = self._local_peak_area_map(current_wavelength, halfwidth_nm, gap_nm)
             else:
                 img = self._get_band_image(current_wavelength)
@@ -5313,7 +5428,10 @@ class HypercubeExplorer(QMainWindow):
                 closest_band, band_index = self.find_closest_band(available_bands, wl)
                 self.slider.setValue(band_index)
                 self.index_label.setText(f'Index: {band_index}')
-                if use_area:
+                if use_adaptive:
+                    img = self._adaptive_peak_map(float(closest_band), halfwidth_nm,
+                                                  want_area=use_adaptive_area)
+                elif use_fixed_area:
                     img = self._local_peak_area_map(float(closest_band), halfwidth_nm, gap_nm)
                 else:
                     img = self._get_band_image(band_index)
@@ -5326,7 +5444,10 @@ class HypercubeExplorer(QMainWindow):
         self.wavelength_label.setText(f'Wavelength: {current_wavelength:.3f} nm')
         self.last_band_label = band_label
         if apply_baseline:
-            band_label += f"\nBaseline ({bl_method}): ±{halfwidth_nm:.2f} nm (excl. ±{gap_nm:.2f} nm)"
+            if bl_method.startswith("Adaptive"):
+                band_label += f"\nBaseline ({bl_method}): ±{halfwidth_nm:.2f} nm search"
+            else:
+                band_label += f"\nBaseline ({bl_method}): ±{halfwidth_nm:.2f} nm (excl. ±{gap_nm:.2f} nm)"
             self.last_band_label = band_label
                 
         # Divider (ratio) — baseline-subtracted / peak-area denominator,
@@ -5352,7 +5473,10 @@ class HypercubeExplorer(QMainWindow):
                     div_closest = float(np.mean(snapped))
                 else:
                     div_closest, div_idx = self.find_closest_band(avail, float(div_target))
-                    if use_area:
+                    if use_adaptive:
+                        divider = self._adaptive_peak_map(
+                            float(div_closest), halfwidth_nm, want_area=use_adaptive_area)
+                    elif use_fixed_area:
                         divider = self._local_peak_area_map(float(div_closest), halfwidth_nm, gap_nm)
                     else:
                         divider = self._get_band_image(int(div_idx))
@@ -6879,6 +7003,11 @@ class HypercubeExplorer(QMainWindow):
         elif s is self.pixel_mode_button and self.pixel_mode_button.isChecked():
             self.line_mode_button.setChecked(False)
         self.is_drawing = False
+        pixel_on = self.pixel_mode_button.isChecked()
+        if hasattr(self, 'zoom_element_btn'):
+            self.zoom_element_btn.setVisible(pixel_on)
+        if hasattr(self, 'zoom_full_btn'):
+            self.zoom_full_btn.setVisible(pixel_on)
 
     # --- clicks on LIBS image ---
     def on_click_libs(self, event):
@@ -7104,6 +7233,92 @@ class HypercubeExplorer(QMainWindow):
     def update_pixel_plot(self):
         if self.current_spectrum is not None and self.current_pixel is not None:
             self.plot_spectrum(self.current_pixel[0], self.current_pixel[1])
+
+    def _current_element_wavelength(self):
+        """Wavelength (nm) of the active element peak, or the slider band if none."""
+        bands = self._get_bands_values(warn=False)
+        element = self._active_element()
+        if element != 'None' and element in element_wavelengths:
+            target = element_wavelengths[element]
+            if isinstance(target, (list, tuple)):
+                wls = [float(w) for w in target]
+                if bands is not None:
+                    snapped = [self.find_closest_band(bands, w)[0] for w in wls]
+                    return float(np.mean(snapped))
+                return float(np.mean(wls))
+            wl = float(target)
+            if bands is not None:
+                return float(self.find_closest_band(bands, wl)[0])
+            return wl
+        if bands is not None and 0 <= self.slider.value() < bands.size:
+            return float(bands[int(self.slider.value())])
+        return None
+
+    def _zoom_spectrum_to_element(self):
+        """Zoom the pixel spectrum plot to ±3 nm around the current element peak."""
+        if not self.pixel_mode_button.isChecked():
+            return
+        if self.current_spectrum is None:
+            QMessageBox.information(self, "Zoom",
+                "Pick a pixel first (Pixel mode, then click on the map).")
+            return
+        center = self._current_element_wavelength()
+        if center is None:
+            QMessageBox.information(self, "Zoom", "No wavelength available to zoom to.")
+            return
+        half = 3.0  # nm of context on each side
+        lo, hi = center - half, center + half
+        wavelengths = self._get_bands_values(warn=False)
+        if wavelengths is not None:
+            # clamp to available spectral range
+            lo = max(lo, float(wavelengths.min()))
+            hi = min(hi, float(wavelengths.max()))
+            if hi <= lo:
+                lo, hi = float(wavelengths.min()), float(wavelengths.max())
+        self.line_ax.set_xlim(lo, hi)
+        # rescale Y to the intensities inside the window
+        ydata = np.asarray(self.current_spectrum, dtype=float)
+        if wavelengths is not None and ydata.size == wavelengths.size:
+            mask = (wavelengths >= lo) & (wavelengths <= hi)
+            if np.any(mask):
+                ymin = float(np.nanmin(ydata[mask]))
+                ymax = float(np.nanmax(ydata[mask]))
+                if np.isfinite(ymin) and np.isfinite(ymax):
+                    pad = 0.05 * (ymax - ymin) if ymax > ymin else max(abs(ymax) * 0.05, 1.0)
+                    self.line_ax.set_ylim(ymin - pad, ymax + pad)
+        # turn autoscale off so later pixel clicks keep this view
+        self.line_ax.set_autoscalex_on(False)
+        self.line_ax.set_autoscaley_on(False)
+        self.line_plot_canvas.draw_idle()
+        elem = self._active_element()
+        label = elem if elem != 'None' else f"{center:.2f} nm"
+        self.statusBar().showMessage(
+            f"Spectrum zoomed to {label}  ({lo:.2f}–{hi:.2f} nm)", 3000)
+
+    def _zoom_spectrum_full(self):
+        """Reset the pixel spectrum plot to the full wavelength range."""
+        if not self.pixel_mode_button.isChecked():
+            return
+        if self.current_spectrum is None:
+            QMessageBox.information(self, "Zoom",
+                "Pick a pixel first (Pixel mode, then click on the map).")
+            return
+        wavelengths = self._get_bands_values(warn=False)
+        ydata = np.asarray(self.current_spectrum, dtype=float)
+        if wavelengths is not None and ydata.size == wavelengths.size:
+            self.line_ax.set_xlim(float(wavelengths.min()), float(wavelengths.max()))
+            ymin = float(np.nanmin(ydata))
+            ymax = float(np.nanmax(ydata))
+            if np.isfinite(ymin) and np.isfinite(ymax):
+                pad = 0.05 * (ymax - ymin) if ymax > ymin else max(abs(ymax) * 0.05, 1.0)
+                self.line_ax.set_ylim(ymin - pad, ymax + pad)
+        else:
+            self.line_ax.relim()
+            self.line_ax.autoscale()
+        self.line_ax.set_autoscalex_on(True)
+        self.line_ax.set_autoscaley_on(True)
+        self.line_plot_canvas.draw_idle()
+        self.statusBar().showMessage("Spectrum view reset to full range", 3000)
 
     def plot_spectrum(self, y, x):
         if self.ds is None: return
@@ -8563,7 +8778,7 @@ class HypercubeExplorer(QMainWindow):
                 self.ds = self.original_ds.copy()
                 self.loaded_cube_path = exp.cube_path
                 base = os.path.basename(exp.cube_path)
-                self.setWindowTitle(f"Hypercube Explorer — {base}")
+                self.setWindowTitle(f"Hypercube Explorer v{APP_VERSION} — {base}")
                 self._populate_metadata_tab(exp.cube_path)
                 bands = self._get_bands_values()
                 if bands is None:
@@ -8685,8 +8900,9 @@ class HypercubeExplorer(QMainWindow):
         # Map Explorer baseline & display — restore
         self.baseline_checkbox.setChecked(bool(getattr(exp, "baseline_enabled", False)))
         bl_m = getattr(exp, "baseline_method", "Peak height")
-        if bl_m in ("Peak height", "Peak area"):
+        if bl_m in ("Peak height", "Peak area", "Adaptive height", "Adaptive area"):
             self.baseline_method_combo.setCurrentText(bl_m)
+        self._on_baseline_method_changed()
         self.baseline_halfwidth_spin.setValue(float(getattr(exp, "baseline_halfwidth", 0.10)))
         self.baseline_gap_spin.setValue(float(getattr(exp, "baseline_gap", 0.02)))
         self.um_axes_checkbox.setChecked(bool(getattr(exp, "show_axes", True)))
@@ -8795,7 +9011,7 @@ class HypercubeExplorer(QMainWindow):
         self.comp_pmax_spin.setValue(float(getattr(exp, "composite_pmax", 99.5)))
         self.comp_pmax_spin.blockSignals(False)
         comp_bl_m = getattr(exp, "composite_bl_method", "Peak height")
-        if comp_bl_m in ("Peak height", "Peak area"):
+        if comp_bl_m in ("Peak height", "Peak area", "Adaptive height", "Adaptive area"):
             self.comp_bl_method.setCurrentText(comp_bl_m)
         self.comp_bl_halfwidth.blockSignals(True)
         self.comp_bl_halfwidth.setValue(float(getattr(exp, "composite_bl_hw", 0.10)))
@@ -9215,80 +9431,102 @@ class HypercubeExplorer(QMainWindow):
         hw = float(self.bi_hw_spin.value())
         gap = float(self.bi_gap_spin.value())
         view_range = float(self.bi_view_range_spin.value())
+        adaptive = self.bi_method_combo.currentText().startswith("Adaptive")
 
         bands = wls
         idx_center = int(np.abs(bands - center).argmin())
         center_snapped = float(bands[idx_center])
 
-        left_mask = (bands >= center_snapped - hw) & (bands <= center_snapped - max(gap, 0.0))
-        right_mask = (bands >= center_snapped + max(gap, 0.0)) & (bands <= center_snapped + hw)
-        side_mask = left_mask | right_mask
-        # Peak region: everything inside the sidebands (between inner edges)
-        peak_mask = (bands >= center_snapped - max(gap, 0.0)) & (bands <= center_snapped + max(gap, 0.0))
-
-        left_idx = np.where(left_mask)[0]
-        right_idx = np.where(right_mask)[0]
-
-        # Sloped baseline: linear interpolation between left and right sideband medians
-        if left_idx.size > 0 and right_idx.size > 0:
-            left_wl = float(np.mean(bands[left_idx]))
-            left_val = float(np.nanmedian(spec[left_idx]))
-            right_wl = float(np.mean(bands[right_idx]))
-            right_val = float(np.nanmedian(spec[right_idx]))
-            if abs(right_wl - left_wl) > 1e-12:
-                slope = (right_val - left_val) / (right_wl - left_wl)
+        if adaptive:
+            peak_height, peak_area, dbg = self._adaptive_peak_metric_spectrum(
+                bands, spec, center_snapped, hw, want_area=True)
+            slope = float(dbg.get('slope', 0.0)) if dbg else 0.0
+            left_wl = dbg.get('left_wl', center_snapped - hw)
+            right_wl = dbg.get('right_wl', center_snapped + hw)
+            left_val = dbg.get('left_val', 0.0)
+            right_val = dbg.get('right_val', 0.0)
+            fine_wl = dbg.get('fine_wl')
+            fine_spec = dbg.get('fine_spec')
+            fine_bl = dbg.get('fine_bl')
+            fine_corr = dbg.get('fine_corr')
+            if fine_wl is not None and abs(right_wl - left_wl) > 1e-12:
+                baseline = left_val + slope * (bands - left_wl)
             else:
-                slope = 0.0
-            baseline = left_val + slope * (bands - left_wl)
-        elif left_idx.size > 0:
-            baseline = np.full_like(bands, float(np.nanmedian(spec[left_idx])))
-            left_wl = float(np.mean(bands[left_idx]))
-            left_val = float(np.nanmedian(spec[left_idx]))
-            slope = 0.0
-        elif right_idx.size > 0:
-            baseline = np.full_like(bands, float(np.nanmedian(spec[right_idx])))
-            left_wl = float(np.mean(bands[right_idx]))
-            left_val = float(np.nanmedian(spec[right_idx]))
-            slope = 0.0
+                baseline = np.full_like(bands, float(left_val), dtype=float)
+            corrected = spec - baseline
+            cross_left, cross_right = float(left_wl), float(right_wl)
+            side_mask = np.zeros(bands.shape, dtype=bool)
+            left_idx = right_idx = np.array([], dtype=int)
+            mode_label = "Adaptive (minima)"
         else:
-            baseline = np.zeros_like(bands)
-            slope = 0.0
+            left_mask = (bands >= center_snapped - hw) & (bands <= center_snapped - max(gap, 0.0))
+            right_mask = (bands >= center_snapped + max(gap, 0.0)) & (bands <= center_snapped + hw)
+            side_mask = left_mask | right_mask
 
-        corrected = spec - baseline
+            left_idx = np.where(left_mask)[0]
+            right_idx = np.where(right_mask)[0]
 
-        # Interpolate to fine grid within the full window for sub-channel accuracy
-        full_win_mask = (bands >= center_snapped - hw) & (bands <= center_snapped + hw)
-        full_win_idx = np.where(full_win_mask)[0]
+            # Sloped baseline: linear interpolation between left and right sideband medians
+            if left_idx.size > 0 and right_idx.size > 0:
+                left_wl = float(np.mean(bands[left_idx]))
+                left_val = float(np.nanmedian(spec[left_idx]))
+                right_wl = float(np.mean(bands[right_idx]))
+                right_val = float(np.nanmedian(spec[right_idx]))
+                if abs(right_wl - left_wl) > 1e-12:
+                    slope = (right_val - left_val) / (right_wl - left_wl)
+                else:
+                    slope = 0.0
+                baseline = left_val + slope * (bands - left_wl)
+            elif left_idx.size > 0:
+                baseline = np.full_like(bands, float(np.nanmedian(spec[left_idx])))
+                left_wl = float(np.mean(bands[left_idx]))
+                left_val = float(np.nanmedian(spec[left_idx]))
+                right_wl, right_val, slope = left_wl, left_val, 0.0
+            elif right_idx.size > 0:
+                baseline = np.full_like(bands, float(np.nanmedian(spec[right_idx])))
+                left_wl = float(np.mean(bands[right_idx]))
+                left_val = float(np.nanmedian(spec[right_idx]))
+                right_wl, right_val, slope = left_wl, left_val, 0.0
+            else:
+                baseline = np.zeros_like(bands)
+                left_wl = right_wl = center_snapped
+                left_val = right_val = slope = 0.0
 
-        peak_height = 0.0
-        peak_area = 0.0
-        cross_left = center_snapped - hw
-        cross_right = center_snapped + hw
+            corrected = spec - baseline
 
-        if full_win_idx.size > 1:
-            n_fine = max(500, full_win_idx.size * 20)
-            fine_wl = np.linspace(bands[full_win_idx[0]], bands[full_win_idx[-1]], n_fine)
-            fine_spec = np.interp(fine_wl, bands, spec)
-            fine_bl = np.interp(fine_wl, bands, baseline)
-            fine_corr = fine_spec - fine_bl
+            full_win_mask = (bands >= center_snapped - hw) & (bands <= center_snapped + hw)
+            full_win_idx = np.where(full_win_mask)[0]
 
-            center_fi = int(np.argmin(np.abs(fine_wl - center_snapped)))
+            peak_height = 0.0
+            peak_area = 0.0
+            cross_left = center_snapped - hw
+            cross_right = center_snapped + hw
 
-            # Find contiguous positive region around center on fine grid
-            if fine_corr[center_fi] > 0:
-                lo = center_fi
-                while lo > 0 and fine_corr[lo - 1] > 0:
-                    lo -= 1
-                hi = center_fi
-                while hi < n_fine - 1 and fine_corr[hi + 1] > 0:
-                    hi += 1
+            if full_win_idx.size > 1:
+                n_fine = max(500, full_win_idx.size * 20)
+                fine_wl = np.linspace(bands[full_win_idx[0]], bands[full_win_idx[-1]], n_fine)
+                fine_spec = np.interp(fine_wl, bands, spec)
+                fine_bl = np.interp(fine_wl, bands, baseline)
+                fine_corr = fine_spec - fine_bl
 
-                cross_left = float(fine_wl[lo])
-                cross_right = float(fine_wl[hi])
-                peak_area = float(np.trapz(fine_corr[lo:hi + 1], fine_wl[lo:hi + 1]))
-                peak_height = float(np.max(fine_corr[lo:hi + 1]))
-        else:
-            fine_wl = fine_spec = fine_bl = fine_corr = None
+                center_fi = int(np.argmin(np.abs(fine_wl - center_snapped)))
+
+                if fine_corr[center_fi] > 0:
+                    lo = center_fi
+                    while lo > 0 and fine_corr[lo - 1] > 0:
+                        lo -= 1
+                    hi = center_fi
+                    while hi < n_fine - 1 and fine_corr[hi + 1] > 0:
+                        hi += 1
+
+                    cross_left = float(fine_wl[lo])
+                    cross_right = float(fine_wl[hi])
+                    trapz = getattr(np, 'trapezoid', None) or np.trapz
+                    peak_area = float(trapz(fine_corr[lo:hi + 1], fine_wl[lo:hi + 1]))
+                    peak_height = float(np.max(fine_corr[lo:hi + 1]))
+            else:
+                fine_wl = fine_spec = fine_bl = fine_corr = None
+            mode_label = "Fixed sidebands"
 
         self.bi_height_label.setText(f"Peak height: {peak_height:.2f}")
         self.bi_area_label.setText(f"Peak area: {peak_area:.4f}")
@@ -9310,11 +9548,9 @@ class HypercubeExplorer(QMainWindow):
         co_v = corrected[view_idx]
         bl_v = baseline[view_idx]
 
-        # Raw channel data as dots + thin line
         ax.plot(wl_v, sp_v, 'o-', color='#888888', linewidth=0.6, markersize=2.5,
                 label='Raw spectrum (channels)')
 
-        # Interpolated curves (smooth)
         if fine_wl is not None:
             view_fine = (fine_wl >= wl_v[0]) & (fine_wl <= wl_v[-1])
             fwl = fine_wl[view_fine]
@@ -9334,74 +9570,90 @@ class HypercubeExplorer(QMainWindow):
         ax.axhline(0, color='#FF9800', linewidth=0.4, linestyle=':')
         ax.axvline(center_snapped, color='#666', linewidth=0.5, linestyle=':')
 
-        # Sideband fill on raw channels
-        side_in_view = np.where(side_mask[view_idx[0]:view_idx[-1]+1])[0] + view_idx[0]
-        if side_in_view.size > 0:
-            ax.fill_between(bands[side_in_view],
-                            np.nanmin(sp_v), spec[side_in_view],
-                            color='#FF9800', alpha=0.15, label='Sideband windows')
+        if adaptive:
+            # Search window + base markers
+            ax.axvspan(center_snapped - hw, center_snapped + hw, alpha=0.06, color='#5C6BC0',
+                       label='Search window')
+            ax.plot(left_wl, left_val, 's', color='#E65100', markersize=6, zorder=6,
+                    label='Left base (min)')
+            ax.plot(right_wl, right_val, 's', color='#E65100', markersize=6, zorder=6,
+                    label='Right base (min)')
+            ax.plot([left_wl, right_wl], [left_val, right_val], color='#FF9800',
+                    linewidth=1.0, linestyle='--')
+        else:
+            side_in_view = np.where(side_mask[view_idx[0]:view_idx[-1] + 1])[0] + view_idx[0]
+            if side_in_view.size > 0:
+                ax.fill_between(bands[side_in_view],
+                                np.nanmin(sp_v), spec[side_in_view],
+                                color='#FF9800', alpha=0.15, label='Sideband windows')
 
-        if left_idx.size > 0:
-            ax.plot(float(np.mean(bands[left_idx])),
-                    float(np.nanmedian(spec[left_idx])),
-                    'o', color='#FF9800', markersize=5, zorder=5)
-        if right_idx.size > 0:
-            ax.plot(float(np.mean(bands[right_idx])),
-                    float(np.nanmedian(spec[right_idx])),
-                    'o', color='#FF9800', markersize=5, zorder=5)
+            if left_idx.size > 0:
+                ax.plot(float(np.mean(bands[left_idx])),
+                        float(np.nanmedian(spec[left_idx])),
+                        'o', color='#FF9800', markersize=5, zorder=5)
+            if right_idx.size > 0:
+                ax.plot(float(np.mean(bands[right_idx])),
+                        float(np.nanmedian(spec[right_idx])),
+                        'o', color='#FF9800', markersize=5, zorder=5)
 
-        # Peak area fill using interpolated data between crossing points
+            ax.axvspan(center_snapped - hw, center_snapped - gap, alpha=0.08, color='orange')
+            ax.axvspan(center_snapped + gap, center_snapped + hw, alpha=0.08, color='orange')
+            ax.axvspan(center_snapped - gap, center_snapped + gap, alpha=0.08, color='#66BB6A')
+
+            for bx in [center_snapped - hw, center_snapped - gap,
+                       center_snapped + gap, center_snapped + hw]:
+                ax.axvline(bx, color='#999', linewidth=0.4, linestyle=':')
+
+            ylo, yhi = ax.get_ylim()
+            label_y = yhi - 0.04 * (yhi - ylo)
+            ax.text(center_snapped - (hw + gap) / 2, label_y,
+                    "Left sideband\n(baseline estim.)",
+                    ha='center', va='top', fontsize=5.5, color='#E65100',
+                    fontstyle='italic')
+            ax.text(center_snapped + (hw + gap) / 2, label_y,
+                    "Right sideband\n(baseline estim.)",
+                    ha='center', va='top', fontsize=5.5, color='#E65100',
+                    fontstyle='italic')
+            ax.text(center_snapped, label_y,
+                    "Excl. zone\n(peak region)",
+                    ha='center', va='top', fontsize=5.5, color='#2E7D32',
+                    fontstyle='italic')
+
         if fine_wl is not None and peak_area > 0:
-            area_fine = (fine_wl >= cross_left) & (fine_wl <= cross_right)
-            ax.fill_between(fine_wl[area_fine], fine_bl[area_fine], fine_spec[area_fine],
-                            color='#4CAF50', alpha=0.25,
-                            label=f'Peak area = {peak_area:.4f}')
-            # Mark crossing points
-            ax.plot(cross_left, np.interp(cross_left, bands, baseline), 'x',
+            area_fine = (fine_wl >= cross_left) & (fine_wl <= cross_right) & (fine_corr > 0)
+            if np.any(area_fine):
+                ax.fill_between(fine_wl[area_fine], fine_bl[area_fine], fine_spec[area_fine],
+                                color='#4CAF50', alpha=0.25,
+                                label=f'Peak area = {peak_area:.4f}')
+            if abs(right_wl - left_wl) > 1e-12:
+                bl_at = lambda w: left_val + (right_val - left_val) * (w - left_wl) / (right_wl - left_wl)
+            else:
+                bl_at = lambda w: left_val
+            ax.plot(cross_left, bl_at(cross_left), 'x',
                     color='#2E7D32', markersize=6, markeredgewidth=1.5, zorder=6)
-            ax.plot(cross_right, np.interp(cross_right, bands, baseline), 'x',
+            ax.plot(cross_right, bl_at(cross_right), 'x',
                     color='#2E7D32', markersize=6, markeredgewidth=1.5, zorder=6)
 
-        # Peak height using interpolated maximum
         if fine_wl is not None and peak_height > 0:
             peak_fine = (fine_wl >= cross_left) & (fine_wl <= cross_right)
             if np.any(peak_fine):
-                max_fi = np.argmax(fine_corr * peak_fine.astype(float))
+                masked = np.where(peak_fine, fine_corr, -np.inf)
+                max_fi = int(np.argmax(masked))
                 ax.vlines(fine_wl[max_fi], fine_bl[max_fi], fine_spec[max_fi],
                           color='#F44336', linewidth=1.5,
                           label=f'Peak height = {peak_height:.1f}')
                 ax.plot(fine_wl[max_fi], fine_spec[max_fi], 'v',
                         color='#F44336', markersize=6)
 
-        ax.axvspan(center_snapped - hw, center_snapped - gap, alpha=0.08, color='orange')
-        ax.axvspan(center_snapped + gap, center_snapped + hw, alpha=0.08, color='orange')
-        ax.axvspan(center_snapped - gap, center_snapped + gap, alpha=0.08, color='#66BB6A')
-
-        # Boundary lines at sideband / exclusion edges
-        for bx in [center_snapped - hw, center_snapped - gap,
-                    center_snapped + gap, center_snapped + hw]:
-            ax.axvline(bx, color='#999', linewidth=0.4, linestyle=':')
-
-        # Zone labels at top of plot
-        ylo, yhi = ax.get_ylim()
-        label_y = yhi - 0.04 * (yhi - ylo)
-        ax.text(center_snapped - (hw + gap) / 2, label_y,
-                "Left sideband\n(baseline estim.)",
-                ha='center', va='top', fontsize=5.5, color='#E65100',
-                fontstyle='italic')
-        ax.text(center_snapped + (hw + gap) / 2, label_y,
-                "Right sideband\n(baseline estim.)",
-                ha='center', va='top', fontsize=5.5, color='#E65100',
-                fontstyle='italic')
-        ax.text(center_snapped, label_y,
-                "Excl. zone\n(peak region)",
-                ha='center', va='top', fontsize=5.5, color='#2E7D32',
-                fontstyle='italic')
-
         y, x = getattr(self, '_bi_pixel', (0, 0))
-        ax.set_title(f"Baseline Inspector — pixel ({x}, {y})  |  "
-                     f"λ = {center_snapped:.3f} nm  |  hw = {hw:.3f}  gap = {gap:.3f}",
-                     fontsize=8)
+        if adaptive:
+            ax.set_title(f"Baseline Inspector — pixel ({x}, {y})  |  {mode_label}  |  "
+                         f"λ = {center_snapped:.3f} nm  |  search ±{hw:.3f} nm",
+                         fontsize=8)
+        else:
+            ax.set_title(f"Baseline Inspector — pixel ({x}, {y})  |  {mode_label}  |  "
+                         f"λ = {center_snapped:.3f} nm  |  hw = {hw:.3f}  gap = {gap:.3f}",
+                         fontsize=8)
         ax.set_xlabel("Wavelength (nm)", fontsize=8)
         ax.set_ylabel("Intensity", fontsize=8)
         ax.tick_params(axis='both', which='major', labelsize=6)
@@ -9424,6 +9676,198 @@ class HypercubeExplorer(QMainWindow):
         da = sel.to_array().squeeze() if isinstance(sel, xr.Dataset) else sel
         return np.asarray(da.values, dtype=float)
     
+    @staticmethod
+    def _adaptive_peak_metric_spectrum(wl, spec, center_wl, halfwidth_nm, want_area=True):
+        """Locate a peak by walking to local minima, then measure height/area.
+
+        Search window is center ± halfwidth. Returns (height, area, debug) where
+        debug contains peak/base wavelengths and the fine-grid arrays used for
+        plotting (Baseline Inspector)."""
+        wl = np.asarray(wl, dtype=float)
+        spec = np.asarray(spec, dtype=float)
+        empty = (0.0, 0.0, {})
+        if wl.size < 3 or spec.size != wl.size:
+            return empty
+        if not np.any(np.isfinite(spec)):
+            return empty
+
+        hw = float(max(halfwidth_nm, 1e-6))
+        center = float(center_wl)
+        win = np.where((wl >= center - hw) & (wl <= center + hw))[0]
+        if win.size < 3:
+            return empty
+
+        lo, hi = int(win[0]), int(win[-1])
+        y = np.nan_to_num(spec, nan=0.0, posinf=0.0, neginf=0.0)
+
+        # Provisional linear continuum from the search-window edges so the
+        # descent walk is not fooled by a sloping continuum (walk on residual).
+        edge_denom = float(wl[hi] - wl[lo])
+        if abs(edge_denom) > 1e-12:
+            edge_slope = (float(y[hi]) - float(y[lo])) / edge_denom
+            y_walk = y - (float(y[lo]) + edge_slope * (wl - float(wl[lo])))
+        else:
+            y_walk = y.copy()
+
+        # Local maximum closest to the target wavelength inside the window
+        peak_i = None
+        best_dist = np.inf
+        for gi in range(lo + 1, hi):
+            if y_walk[gi] >= y_walk[gi - 1] and y_walk[gi] >= y_walk[gi + 1]:
+                d = abs(wl[gi] - center)
+                if d < best_dist:
+                    best_dist = d
+                    peak_i = gi
+        if peak_i is None:
+            peak_i = int(lo + np.nanargmax(y_walk[lo:hi + 1]))
+
+        peak_resid = float(y_walk[peak_i])
+        amp = max(peak_resid - float(np.nanmin(y_walk[lo:hi + 1])), 0.0)
+        eps = max(1e-9, 1e-4 * amp)   # noise floor for the descent walk
+
+        def _walk(start, step):
+            i = start
+            while True:
+                j = i + step
+                if j < lo or j > hi:
+                    return i
+                if y_walk[j] <= y_walk[i] + eps:
+                    i = j
+                    continue
+                return i
+
+        left_i = _walk(peak_i, -1)
+        right_i = _walk(peak_i, +1)
+        if right_i <= left_i:
+            bl_peak = 0.5 * (y[left_i] + y[right_i])
+            height = max(0.0, float(y[peak_i]) - bl_peak)
+            return height, 0.0, {
+                'peak_i': peak_i, 'left_i': left_i, 'right_i': right_i,
+                'peak_wl': float(wl[peak_i]),
+                'left_wl': float(wl[left_i]), 'right_wl': float(wl[right_i]),
+                'left_val': float(y[left_i]), 'right_val': float(y[right_i]),
+                'fine_wl': None, 'fine_spec': None, 'fine_bl': None,
+            }
+
+        left_wl = float(wl[left_i]); right_wl = float(wl[right_i])
+        # Final baseline from original intensities at the found bases
+        left_val = float(y[left_i]); right_val = float(y[right_i])
+        denom = right_wl - left_wl
+        slope = (right_val - left_val) / denom if abs(denom) > 1e-12 else 0.0
+
+        # Fine grid between the bases for sub-channel height / area
+        n_ch = right_i - left_i + 1
+        n_fine = max(200, n_ch * 20)
+        fine_wl = np.linspace(left_wl, right_wl, n_fine)
+        fine_spec = np.interp(fine_wl, wl, y)
+        fine_bl = left_val + slope * (fine_wl - left_wl)
+        fine_corr = fine_spec - fine_bl
+
+        height = float(np.max(fine_corr)) if fine_corr.size else 0.0
+        if height < 0:
+            height = 0.0
+
+        area = 0.0
+        if want_area and fine_corr.size > 1:
+            # Integrate only the contiguous positive lobe around the peak max
+            peak_fi = int(np.argmax(fine_corr))
+            if fine_corr[peak_fi] > 0:
+                a = peak_fi
+                while a > 0 and fine_corr[a - 1] > 0:
+                    a -= 1
+                b = peak_fi
+                while b < n_fine - 1 and fine_corr[b + 1] > 0:
+                    b += 1
+                trapz = getattr(np, 'trapezoid', None) or np.trapz
+                area = float(trapz(fine_corr[a:b + 1], fine_wl[a:b + 1]))
+                if area < 0:
+                    area = 0.0
+
+        debug = {
+            'peak_i': peak_i, 'left_i': left_i, 'right_i': right_i,
+            'peak_wl': float(wl[peak_i]),
+            'left_wl': left_wl, 'right_wl': right_wl,
+            'left_val': left_val, 'right_val': right_val,
+            'slope': slope,
+            'fine_wl': fine_wl, 'fine_spec': fine_spec, 'fine_bl': fine_bl,
+            'fine_corr': fine_corr,
+        }
+        return height, area, debug
+
+    def _adaptive_peak_map(self, center_wl, halfwidth_nm, want_area=False):
+        """Per-pixel Adaptive height or Adaptive area map around center_wl."""
+        bands = self._get_bands_values()
+        if bands is None or self.ds is None:
+            return np.zeros((1, 1), dtype=float)
+
+        hw = float(max(halfwidth_nm, 1e-6))
+        center = float(center_wl)
+        win = np.where((bands >= center - hw) & (bands <= center + hw))[0]
+        if win.size < 3:
+            return np.zeros((1, 1), dtype=float)
+
+        sel = self.ds.isel(bands=win.tolist())
+        da = sel.to_array().squeeze() if isinstance(sel, xr.Dataset) else sel
+        # Expect (bands, y, x) after transpose if needed
+        cube = np.asarray(da.values, dtype=float)
+        # Normalize to (n_bands, H, W)
+        if cube.ndim == 2:
+            # single-band edge case
+            return np.zeros_like(cube, dtype=float)
+        # da dims may be (y, x, bands) or (bands, y, x)
+        band_axis = None
+        if hasattr(da, 'dims'):
+            dims = list(da.dims)
+            if 'bands' in dims:
+                band_axis = dims.index('bands')
+        if band_axis is None:
+            # heuristic: axis matching win size
+            for ax, n in enumerate(cube.shape):
+                if n == win.size:
+                    band_axis = ax
+                    break
+        if band_axis is None:
+            band_axis = 0
+        cube = np.moveaxis(cube, band_axis, 0)   # (B, H, W)
+        wl_win = bands[win]
+        n_bands, Hh, Ww = cube.shape
+        out = np.zeros((Hh, Ww), dtype=float)
+
+        total = Hh * Ww
+        show_prog = total >= 5000
+        prog = None
+        if show_prog:
+            prog = QProgressDialog(
+                f"Adaptive peak map ({'area' if want_area else 'height'})…",
+                "Cancel", 0, Hh, self)
+            prog.setWindowTitle("Local baseline")
+            prog.setWindowModality(Qt.WindowModal)
+            prog.setMinimumDuration(0)
+            prog.setValue(0)
+            QApplication.processEvents()
+
+        metric = self._adaptive_peak_metric_spectrum
+        for iy in range(Hh):
+            if prog is not None:
+                if prog.wasCanceled():
+                    prog.close()
+                    return out
+                if iy % 4 == 0:
+                    prog.setValue(iy)
+                    QApplication.processEvents()
+            row = cube[:, iy, :]          # (B, W)
+            for ix in range(Ww):
+                sp = row[:, ix]
+                if not np.any(np.isfinite(sp)) or float(np.nanmax(np.abs(sp))) <= 0:
+                    continue
+                h, a, _ = metric(wl_win, sp, center, hw, want_area=want_area)
+                out[iy, ix] = a if want_area else h
+
+        if prog is not None:
+            prog.setValue(Hh)
+            prog.close()
+        return out
+
     def _local_baseline_map(self, center_wl, halfwidth_nm, gap_nm):
         bands = self._get_bands_values()
         if bands is None:
@@ -9578,30 +10022,26 @@ class HypercubeExplorer(QMainWindow):
                 return float(bands[int(np.abs(bands - float(w)).argmin())])
             return float(w)
 
-        use_area = apply_baseline and method == "Peak area"
+        use_fixed_area = apply_baseline and method == "Peak area"
+        use_adaptive = apply_baseline and str(method).startswith("Adaptive")
+        use_adaptive_area = apply_baseline and method == "Adaptive area"
 
-        if isinstance(target, (list, tuple)):
-            parts = []
-            for wl in target:
-                snapped = _snap(wl)
-                if use_area:
-                    parts.append(self._local_peak_area_map(snapped, halfwidth_nm, gap_nm))
-                else:
-                    img = self._get_band_image(snapped)
-                    if apply_baseline:
-                        base = self._local_baseline_map(snapped, halfwidth_nm, gap_nm)
-                        img = img - base
-                    parts.append(img)
-            return np.nansum(parts, axis=0)
-        else:
-            snapped = _snap(target)
-            if use_area:
+        def _one(snapped):
+            if use_adaptive:
+                return self._adaptive_peak_map(snapped, halfwidth_nm,
+                                               want_area=use_adaptive_area)
+            if use_fixed_area:
                 return self._local_peak_area_map(snapped, halfwidth_nm, gap_nm)
             img = self._get_band_image(snapped)
             if apply_baseline:
                 base = self._local_baseline_map(snapped, halfwidth_nm, gap_nm)
                 img = img - base
             return img
+
+        if isinstance(target, (list, tuple)):
+            parts = [_one(_snap(wl)) for wl in target]
+            return np.nansum(parts, axis=0)
+        return _one(_snap(target))
 
 
     # ====== Close ======
@@ -9660,7 +10100,7 @@ if __name__ == '__main__':
         }
     """)
     app.setApplicationName(APP_NAME)
-    app.setApplicationVersion(BUILD_VERSION)
+    app.setApplicationVersion(APP_VERSION)
 
     # Splash screen (2 seconds) -- cave / LIBS / spectroscopy theme
     splash_w, splash_h = 640, 360
@@ -9745,7 +10185,7 @@ if __name__ == '__main__':
     # -- Build version as subtitle --
     painter.setPen(QColor("#7eb8da"))
     painter.setFont(QFont("Segoe UI", 10))
-    painter.drawText(0, 162, splash_w, 24, Qt.AlignHCenter, f"{BUILD_VERSION}")
+    painter.drawText(0, 162, splash_w, 24, Qt.AlignHCenter, f"v{APP_VERSION}  ·  {BUILD_VERSION}")
 
     # -- Institution logos at the bottom --
     _assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
